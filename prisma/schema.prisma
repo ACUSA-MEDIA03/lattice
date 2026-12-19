@@ -1,0 +1,502 @@
+// CHECK constraints, partial indexes, triggers, the approval_queue view and RLS
+// are hand-written at the end of the init migration.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum AccountRole {
+  super_admin
+  content_admin
+  contributor
+  gallery_manager
+  feedback_handler
+  payments_viewer
+  payments_manager
+
+  @@map("account_role")
+}
+
+enum ContentStatus {
+  draft
+  in_review
+  changes_requested
+  published
+
+  @@map("content_status")
+}
+
+enum FeedbackStatus {
+  new
+  in_progress
+  resolved
+
+  @@map("feedback_status")
+}
+
+enum SchoolUpdateType {
+  notice
+  official_letter
+  newsletter
+
+  @@map("school_update_type")
+}
+
+enum EventEntry {
+  free
+  ticketed
+
+  @@map("event_entry")
+}
+
+enum LeadershipBody {
+  executive_committee
+  acusa_media
+
+  @@map("leadership_body")
+}
+
+enum ContactKind {
+  emergency
+  office
+  chat
+
+  @@map("contact_kind")
+}
+
+enum SocialPlatform {
+  instagram
+  tiktok
+  whatsapp
+  spotify
+
+  @@map("social_platform")
+}
+
+enum TermStatus {
+  draft
+  scheduled
+  current
+  past
+
+  @@map("term_status")
+}
+
+enum EmailStatus {
+  queued
+  sent
+  failed
+
+  @@map("email_status")
+}
+
+model Account {
+  id                 String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  matricNumber       String      @unique @map("matric_number")
+  fullName           String      @map("full_name")
+  role               AccountRole
+  roleTitle          String      @map("role_title")
+  email              String?
+  passwordHash       String?     @map("password_hash")
+  setupCodeHash      String?     @map("setup_code_hash")
+  setupCodeExpiresAt DateTime?   @map("setup_code_expires_at") @db.Timestamptz(6)
+  failedSignIns      Int         @default(0) @map("failed_sign_ins")
+  lockedUntil        DateTime?   @map("locked_until") @db.Timestamptz(6)
+  lastSignInAt       DateTime?   @map("last_sign_in_at") @db.Timestamptz(6)
+  accessEndsAt       DateTime?   @map("access_ends_at") @db.Timestamptz(6)
+  addedById          String?     @map("added_by") @db.Uuid
+  removedAt          DateTime?   @map("removed_at") @db.Timestamptz(6)
+  createdAt          DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  addedBy       Account?  @relation("AccountAddedBy", fields: [addedById], references: [id], onDelete: Restrict)
+  addedAccounts Account[] @relation("AccountAddedBy")
+
+  sessions         SignInSession[]
+  activity         ActivityLog[]
+  assignedFeedback FeedbackMessage[] @relation("FeedbackAssignedTo")
+  feedbackReplies  FeedbackReply[]
+  uploadedFiles    File[]
+  updatedSettings  SiteSetting[]
+
+  createdSchoolUpdates  SchoolUpdate[] @relation("SchoolUpdateCreatedBy")
+  reviewedSchoolUpdates SchoolUpdate[] @relation("SchoolUpdateReviewedBy")
+  createdEvents         Event[]        @relation("EventCreatedBy")
+  reviewedEvents        Event[]        @relation("EventReviewedBy")
+  createdFaqs           Faq[]          @relation("FaqCreatedBy")
+  reviewedFaqs          Faq[]          @relation("FaqReviewedBy")
+  createdPhotos         GalleryPhoto[] @relation("GalleryPhotoCreatedBy")
+  reviewedPhotos        GalleryPhoto[] @relation("GalleryPhotoReviewedBy")
+  createdResourceLinks  ResourceLink[] @relation("ResourceLinkCreatedBy")
+  reviewedResourceLinks ResourceLink[] @relation("ResourceLinkReviewedBy")
+  createdContacts       Contact[]      @relation("ContactCreatedBy")
+  reviewedContacts      Contact[]      @relation("ContactReviewedBy")
+
+  @@map("accounts")
+}
+
+model SignInSession {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tokenHash    String    @unique @map("token_hash")
+  accountId    String    @map("account_id") @db.Uuid
+  lastActiveAt DateTime  @default(now()) @map("last_active_at") @db.Timestamptz(6)
+  expiresAt    DateTime  @map("expires_at") @db.Timestamptz(6)
+  ipAddress    String    @map("ip_address") @db.Inet
+  userAgent    String    @map("user_agent")
+  endedAt      DateTime? @map("ended_at") @db.Timestamptz(6)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+  @@map("sign_in_sessions")
+}
+
+model ActivityLog {
+  id         BigInt   @id @default(autoincrement())
+  accountId  String?  @map("account_id") @db.Uuid
+  action     String
+  entityType String?  @map("entity_type")
+  entityId   String?  @map("entity_id") @db.Uuid
+  summary    String
+  details    Json?
+  ipAddress  String?  @map("ip_address") @db.Inet
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  account Account? @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([entityType, entityId])
+  @@map("activity_log")
+}
+
+model FeedbackMessage {
+  id           String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  message      String
+  senderName   String?        @map("sender_name")
+  senderEmail  String?        @map("sender_email")
+  status       FeedbackStatus @default(new)
+  assignedToId String?        @map("assigned_to") @db.Uuid
+  resolvedAt   DateTime?      @map("resolved_at") @db.Timestamptz(6)
+  senderIpHash String         @map("sender_ip_hash")
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  assignedTo Account?        @relation("FeedbackAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  replies    FeedbackReply[]
+
+  @@index([status, createdAt(sort: Desc)])
+  @@index([senderIpHash, createdAt])
+  @@map("feedback_messages")
+}
+
+model FeedbackReply {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  feedbackId String   @map("feedback_id") @db.Uuid
+  accountId  String   @map("account_id") @db.Uuid
+  body       String
+  emailLogId String   @unique @map("email_log_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  feedback FeedbackMessage @relation(fields: [feedbackId], references: [id], onDelete: Cascade)
+  account  Account         @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  emailLog EmailLog        @relation(fields: [emailLogId], references: [id], onDelete: Restrict)
+
+  @@index([feedbackId, createdAt])
+  @@map("feedback_replies")
+}
+
+model EmailLog {
+  id                String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  toEmail           String      @map("to_email")
+  subject           String
+  status            EmailStatus @default(queued)
+  providerMessageId String?     @map("provider_message_id")
+  error             String?
+  sentAt            DateTime?   @map("sent_at") @db.Timestamptz(6)
+  createdAt         DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  feedbackReply FeedbackReply?
+
+  @@map("email_log")
+}
+
+model File {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storagePath  String   @unique @map("storage_path")
+  originalName String   @map("original_name")
+  mimeType     String   @map("mime_type")
+  sizeBytes    Int      @map("size_bytes")
+  width        Int?
+  height       Int?
+  uploadedById String   @map("uploaded_by") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  uploadedBy Account @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  schoolUpdates   SchoolUpdate[]
+  eventFlyers     Event[]
+  galleryPhotos   GalleryPhoto[]
+  teamGroupPhotos LeadershipTeam[]
+  leaderPhotos    Leader[]
+
+  @@map("files")
+}
+
+model SiteSetting {
+  key         String   @id
+  value       Json
+  updatedById String   @map("updated_by") @db.Uuid
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  updatedBy Account @relation(fields: [updatedById], references: [id], onDelete: Restrict)
+
+  @@map("site_settings")
+}
+
+model SchoolUpdate {
+  id               String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug             String           @unique
+  title            String
+  type             SchoolUpdateType
+  body             String
+  attachmentFileId String?          @map("attachment_file_id") @db.Uuid
+  status           ContentStatus    @default(draft)
+  publishedAt      DateTime?        @map("published_at") @db.Timestamptz(6)
+  createdById      String           @map("created_by") @db.Uuid
+  submittedAt      DateTime?        @map("submitted_at") @db.Timestamptz(6)
+  reviewedById     String?          @map("reviewed_by") @db.Uuid
+  reviewNote       String?          @map("review_note")
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  attachment File?    @relation(fields: [attachmentFileId], references: [id], onDelete: SetNull)
+  createdBy  Account  @relation("SchoolUpdateCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  reviewedBy Account? @relation("SchoolUpdateReviewedBy", fields: [reviewedById], references: [id], onDelete: Restrict)
+
+  @@index([status, publishedAt(sort: Desc)])
+  @@map("school_updates")
+}
+
+model Event {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug         String        @unique
+  name         String
+  startsAt     DateTime      @map("starts_at") @db.Timestamptz(6)
+  venue        String
+  description  String
+  flyerFileId  String?       @map("flyer_file_id") @db.Uuid
+  entry        EventEntry
+  status       ContentStatus @default(draft)
+  createdById  String        @map("created_by") @db.Uuid
+  submittedAt  DateTime?     @map("submitted_at") @db.Timestamptz(6)
+  reviewedById String?       @map("reviewed_by") @db.Uuid
+  reviewNote   String?       @map("review_note")
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  flyer      File?    @relation(fields: [flyerFileId], references: [id], onDelete: SetNull)
+  createdBy  Account  @relation("EventCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  reviewedBy Account? @relation("EventReviewedBy", fields: [reviewedById], references: [id], onDelete: Restrict)
+
+  ticketTypes TicketType[]
+  albums      GalleryAlbum[]
+
+  @@index([status, startsAt])
+  @@map("events")
+}
+
+model TicketType {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId    String    @map("event_id") @db.Uuid
+  name       String
+  priceKobo  Int       @map("price_kobo")
+  capacity   Int?
+  salesEndAt DateTime? @map("sales_end_at") @db.Timestamptz(6)
+  isOnSale   Boolean   @default(true) @map("is_on_sale")
+  sortOrder  Int       @default(0) @map("sort_order")
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, sortOrder])
+  @@map("ticket_types")
+}
+
+model GalleryAlbum {
+  id             String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug           String        @unique
+  title          String
+  tag            String
+  eventId        String?       @map("event_id") @db.Uuid
+  takenOn        DateTime      @map("taken_on") @db.Date
+  coverPhotoId   String?       @unique @map("cover_photo_id") @db.Uuid
+  status         ContentStatus @default(draft)
+  highlightOrder Int?          @map("highlight_order")
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  event      Event?         @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  coverPhoto GalleryPhoto?  @relation("AlbumCover", fields: [coverPhotoId], references: [id], onDelete: SetNull)
+  photos     GalleryPhoto[] @relation("AlbumPhotos")
+
+  @@index([status, takenOn(sort: Desc)])
+  @@map("gallery_albums")
+}
+
+model GalleryPhoto {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  albumId      String        @map("album_id") @db.Uuid
+  fileId       String        @map("file_id") @db.Uuid
+  caption      String?
+  sortOrder    Int           @default(0) @map("sort_order")
+  status       ContentStatus @default(draft)
+  createdById  String        @map("created_by") @db.Uuid
+  submittedAt  DateTime?     @map("submitted_at") @db.Timestamptz(6)
+  reviewedById String?       @map("reviewed_by") @db.Uuid
+  reviewNote   String?       @map("review_note")
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  album      GalleryAlbum  @relation("AlbumPhotos", fields: [albumId], references: [id], onDelete: Cascade)
+  file       File          @relation(fields: [fileId], references: [id], onDelete: Restrict)
+  createdBy  Account       @relation("GalleryPhotoCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  reviewedBy Account?      @relation("GalleryPhotoReviewedBy", fields: [reviewedById], references: [id], onDelete: Restrict)
+  coverOf    GalleryAlbum? @relation("AlbumCover")
+
+  @@index([albumId, status, sortOrder])
+  @@map("gallery_photos")
+}
+
+model LeadershipTerm {
+  id                    String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  label                 String     @unique
+  status                TermStatus @default(draft)
+  startedOn             DateTime   @map("started_on") @db.Date
+  endedOn               DateTime?  @map("ended_on") @db.Date
+  endOutgoingAccess     Boolean    @default(true) @map("end_outgoing_access")
+  outgoingMediaHeadDays Int?       @default(14) @map("outgoing_media_head_days")
+  createdAt             DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  teams LeadershipTeam[]
+
+  @@map("leadership_terms")
+}
+
+model LeadershipTeam {
+  id               String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  termId           String         @map("term_id") @db.Uuid
+  body             LeadershipBody
+  groupPhotoFileId String?        @map("group_photo_file_id") @db.Uuid
+  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  term       LeadershipTerm @relation(fields: [termId], references: [id], onDelete: Cascade)
+  groupPhoto File?          @relation(fields: [groupPhotoFileId], references: [id], onDelete: SetNull)
+  leaders    Leader[]
+
+  @@unique([termId, body])
+  @@map("leadership_teams")
+}
+
+model Leader {
+  id           String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  teamId       String       @map("team_id") @db.Uuid
+  fullName     String?      @map("full_name")
+  position     String
+  photoFileId  String?      @map("photo_file_id") @db.Uuid
+  showContact  Boolean      @default(false) @map("show_contact")
+  contactPhone String?      @map("contact_phone")
+  contactEmail String?      @map("contact_email")
+  matricNumber String?      @map("matric_number")
+  adminRole    AccountRole? @map("admin_role")
+  sortOrder    Int          @default(0) @map("sort_order")
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  team  LeadershipTeam @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  photo File?          @relation(fields: [photoFileId], references: [id], onDelete: SetNull)
+
+  @@index([teamId, sortOrder])
+  @@map("leaders")
+}
+
+model ResourceLink {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  label        String
+  description  String?
+  url          String
+  sortOrder    Int           @default(0) @map("sort_order")
+  status       ContentStatus @default(draft)
+  createdById  String        @map("created_by") @db.Uuid
+  submittedAt  DateTime?     @map("submitted_at") @db.Timestamptz(6)
+  reviewedById String?       @map("reviewed_by") @db.Uuid
+  reviewNote   String?       @map("review_note")
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  createdBy  Account  @relation("ResourceLinkCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  reviewedBy Account? @relation("ResourceLinkReviewedBy", fields: [reviewedById], references: [id], onDelete: Restrict)
+
+  @@index([status, sortOrder])
+  @@map("resource_links")
+}
+
+model Contact {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  label        String
+  kind         ContactKind
+  phone        String
+  note         String?
+  sortOrder    Int           @default(0) @map("sort_order")
+  status       ContentStatus @default(draft)
+  createdById  String        @map("created_by") @db.Uuid
+  submittedAt  DateTime?     @map("submitted_at") @db.Timestamptz(6)
+  reviewedById String?       @map("reviewed_by") @db.Uuid
+  reviewNote   String?       @map("review_note")
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  createdBy  Account  @relation("ContactCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  reviewedBy Account? @relation("ContactReviewedBy", fields: [reviewedById], references: [id], onDelete: Restrict)
+
+  @@index([status, sortOrder])
+  @@map("contacts")
+}
+
+model SocialLink {
+  platform  SocialPlatform @id
+  handle    String?
+  url       String
+  updatedAt DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("social_links")
+}
+
+model Faq {
+  id           String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  question     String
+  answer       String
+  sortOrder    Int           @default(0) @map("sort_order")
+  status       ContentStatus @default(draft)
+  createdById  String        @map("created_by") @db.Uuid
+  submittedAt  DateTime?     @map("submitted_at") @db.Timestamptz(6)
+  reviewedById String?       @map("reviewed_by") @db.Uuid
+  reviewNote   String?       @map("review_note")
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  createdBy  Account  @relation("FaqCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  reviewedBy Account? @relation("FaqReviewedBy", fields: [reviewedById], references: [id], onDelete: Restrict)
+
+  @@index([status, sortOrder])
+  @@map("faqs")
+}
